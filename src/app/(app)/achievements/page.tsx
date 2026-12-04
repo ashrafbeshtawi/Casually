@@ -1,44 +1,18 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { type Priority, type TaskState, PRIORITY_COLORS } from '@/types'
+import { PRIORITY_COLORS } from '@/types'
 import { TaskCard } from '@/components/task-card'
+import {
+  groupAchievements,
+  type AchievementGroup,
+  type DoneProject,
+  type DoneTask,
+} from '@/lib/achievements'
 import { Trophy, ChevronRight, ChevronDown, Loader2 } from 'lucide-react'
 
-interface DoneProject {
-  id: string
-  title: string
-  description: string | null
-  emoji: string | null
-  priority: Priority
-  state: TaskState
-  updatedAt: string
-  children: DoneTask[]
-  _count: { children: number }
-}
-
-interface DoneTask {
-  id: string
-  title: string
-  description: string | null
-  emoji: string | null
-  priority: Priority
-  state: TaskState
-  parentId: string
-  updatedAt: string
-  parent?: { id: string; title: string; emoji: string | null }
-}
-
-interface GroupedTasks {
-  parentId: string
-  parentTitle: string
-  parentEmoji: string | null
-  tasks: DoneTask[]
-}
-
 export default function AchievementsPage() {
-  const [doneProjects, setDoneProjects] = useState<DoneProject[]>([])
-  const [taskGroups, setTaskGroups] = useState<GroupedTasks[]>([])
+  const [groups, setGroups] = useState<AchievementGroup[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   // Track expanded projects (empty set = all collapsed by default)
@@ -56,40 +30,9 @@ export default function AchievementsPage() {
       const projects: DoneProject[] = await projectsRes.json()
       const tasks: DoneTask[] = await tasksRes.json()
 
-      // Fetch children for done projects
-      const projectsWithChildren = await Promise.all(
-        projects.map(async (p) => {
-          try {
-            const res = await fetch(`/api/tasks/long/${p.id}`)
-            if (res.ok) {
-              const data = await res.json()
-              return { ...p, children: (data.children ?? []).filter((c: DoneTask) => c.state === 'DONE') }
-            }
-          } catch {}
-          return { ...p, children: [] }
-        })
-      )
-
-      setDoneProjects(projectsWithChildren)
-
-      // Group done tasks from non-done projects
-      const doneProjectIds = new Set(projects.map((p) => p.id))
-      const grouped = new Map<string, GroupedTasks>()
-      for (const task of tasks) {
-        if (doneProjectIds.has(task.parentId)) continue
-        const existing = grouped.get(task.parentId)
-        if (existing) {
-          existing.tasks.push(task)
-        } else {
-          grouped.set(task.parentId, {
-            parentId: task.parentId,
-            parentTitle: task.parent?.title ?? 'Unknown',
-            parentEmoji: task.parent?.emoji ?? null,
-            tasks: [task],
-          })
-        }
-      }
-      setTaskGroups(Array.from(grouped.values()))
+      // The done subtasks carry their parentId, so the two lists are enough for
+      // done and active projects alike: no request per project.
+      setGroups(groupAchievements(projects, tasks))
 
       setError(null)
     } catch (err) {
@@ -125,7 +68,7 @@ export default function AchievementsPage() {
     )
   }
 
-  const hasAnyItems = doneProjects.length > 0 || taskGroups.length > 0
+  const hasAnyItems = groups.length > 0
 
   return (
     <div className="mx-auto max-w-3xl space-y-8">
@@ -150,36 +93,7 @@ export default function AchievementsPage() {
               Ordered by the most recently DONE subtask (descending); projects without DONE
               children fall back to the project's own updatedAt. */}
           <div className="space-y-3">
-            {[
-              ...doneProjects.map((project) => {
-                const tasks = [...(project.children ?? [])].sort((a, b) =>
-                  b.updatedAt.localeCompare(a.updatedAt),
-                )
-                return {
-                  id: project.id,
-                  title: project.title,
-                  emoji: project.emoji,
-                  priority: project.priority,
-                  tasks,
-                  latestDoneAt: tasks[0]?.updatedAt ?? project.updatedAt,
-                }
-              }),
-              ...taskGroups.map((group) => {
-                const tasks = [...group.tasks].sort((a, b) =>
-                  b.updatedAt.localeCompare(a.updatedAt),
-                )
-                return {
-                  id: `group-${group.parentId}`,
-                  title: group.parentTitle,
-                  emoji: group.parentEmoji,
-                  priority: (tasks[0]?.priority ?? 'MEDIUM') as Priority,
-                  tasks,
-                  latestDoneAt: tasks[0]?.updatedAt ?? '',
-                }
-              }),
-            ]
-              .sort((a, b) => b.latestDoneAt.localeCompare(a.latestDoneAt))
-              .map((group) => {
+            {groups.map((group) => {
               const borderColor = PRIORITY_COLORS[group.priority]
               const isExpanded = expandedProjects.has(group.id)
 
@@ -229,8 +143,8 @@ export default function AchievementsPage() {
                           title={task.title}
                           description={task.description}
                           emoji={task.emoji}
-                          priority={task.priority as Priority}
-                          state={task.state as TaskState}
+                          priority={task.priority}
+                          state={task.state}
                           variant="compact"
                         />
                       ))}
